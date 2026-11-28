@@ -6,8 +6,7 @@ import { supabase } from "@/lib/supabase";
 
 type AuthMode = "login" | "preregister" | "complete";
 
-const COMPLETE_PAGE_URL =
-  "https://sa-room-online.vercel.app/login?mode=complete";
+const COMPLETE_PAGE_URL = "https://localhost:3000/login?mode=complete";
 
 function getInitialMode(): AuthMode {
   if (typeof window === "undefined") return "login";
