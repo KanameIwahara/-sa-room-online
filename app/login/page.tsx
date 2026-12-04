@@ -1,90 +1,46 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { useRouter } from "next/navigation";
+import { Suspense, useState, useEffect } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 
 type AuthMode = "login" | "preregister" | "complete";
 
-const COMPLETE_PAGE_URL = "https://localhost:3000/login?mode=complete";
-
-function getInitialMode(): AuthMode {
-  if (typeof window === "undefined") return "login";
-  const params = new URLSearchParams(window.location.search);
-  return params.get("mode") === "complete" ? "complete" : "login";
-}
-
-function getInitialEmail(): string {
-  if (typeof window === "undefined") return "";
-  const params = new URLSearchParams(window.location.search);
-  return params.get("email") ?? "";
-}
-
-function getInitialMessage(): {
-  text: string;
-  type: "error" | "success";
-} | null {
-  if (typeof window === "undefined") return null;
-  const params = new URLSearchParams(window.location.search);
-  if (params.get("mode") === "complete") {
-    return {
-      text: "役割（生徒／SA）・メールアドレス・パスワードを入力して本登録を完了してください。",
-      type: "success",
-    };
-  }
-  return null;
-}
-
-export default function LoginPage() {
+function LoginContent() {
   const router = useRouter();
-  const [mode, setMode] = useState<AuthMode>(getInitialMode);
-  const [email, setEmail] = useState<string>(getInitialEmail);
+  const searchParams = useSearchParams();
+
+  const isCompleteParam = searchParams.get("mode") === "complete";
+  const emailParam = searchParams.get("email") ?? "";
+
+  // ユーザーが画面上のボタンで切り替えた場合のみ上書きする
+  const [overrideMode, setOverrideMode] = useState<AuthMode | null>(null);
+  const [emailInput, setEmailInput] = useState<string | null>(null);
   const [password, setPassword] = useState("");
   const [role, setRole] = useState<"student" | "sa">("student");
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState<{
     text: string;
     type: "error" | "success";
-  } | null>(getInitialMessage);
+  } | null>(null);
 
-  // メールリンク経由のセッションが残っている場合のみサインアウトしてURLを整理する
+  const mode: AuthMode =
+    overrideMode ?? (isCompleteParam ? "complete" : "login");
+  const email = emailInput ?? emailParam;
+
+  // メールリンクから遷移した際、Supabaseがトークン処理を終えた後にURLの見た目を整理する
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const isComplete = params.get("mode") === "complete";
-    const emailFromQuery = params.get("email");
-    const hasHashToken =
-      window.location.hash.includes("access_token") ||
-      window.location.hash.includes("refresh_token") ||
-      params.has("code") ||
-      params.has("token_hash");
+    if (!isCompleteParam) return;
 
-    if (!isComplete && !hasHashToken) {
-      return;
-    }
-
-    let cancelled = false;
-
-    const cleanupSession = async () => {
-      try {
-        await supabase.auth.signOut();
-      } catch (err) {
-        console.error("セッション解除エラー:", err);
-      }
-
-      if (cancelled) return;
-
-      const cleanUrl = emailFromQuery
-        ? `/login?mode=complete&email=${encodeURIComponent(emailFromQuery)}`
+    const timer = setTimeout(() => {
+      const cleanUrl = emailParam
+        ? `/login?mode=complete&email=${encodeURIComponent(emailParam)}`
         : "/login?mode=complete";
       window.history.replaceState(null, "", cleanUrl);
-    };
+    }, 500);
 
-    void cleanupSession();
-
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    return () => clearTimeout(timer);
+  }, [isCompleteParam, emailParam]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -92,12 +48,13 @@ export default function LoginPage() {
     setMessage(null);
 
     const normalizedEmail = email.trim().toLowerCase();
+    const completePageUrl = `${window.location.origin}/login?mode=complete`;
 
     try {
       if (mode === "preregister") {
         // ③ 仮登録：本登録画面へ誘導するメールを送信
         const tempSecret = crypto.randomUUID() + "Aa1!";
-        const redirectWithEmail = `${COMPLETE_PAGE_URL}&email=${encodeURIComponent(
+        const redirectWithEmail = `${completePageUrl}&email=${encodeURIComponent(
           normalizedEmail,
         )}`;
 
@@ -112,28 +69,44 @@ export default function LoginPage() {
         if (error) throw error;
 
         setMessage({
-          text: "確認メールを送信しました。メール内の「メールから本登録に進む」を押して本登録画面へ進んでください。",
+          text: "確認メールを送信しました。メール内のリンクを押して本登録画面へ進んでください。",
           type: "success",
         });
       } else if (mode === "complete") {
-        // ④〜⑤ 本登録：役割・メールアドレス・パスワードを登録し、完了後は①のログイン画面へ移る
-        const { error: signUpError } = await supabase.auth.signUp({
-          email: normalizedEmail,
-          password,
-          options: {
-            emailRedirectTo: COMPLETE_PAGE_URL,
+        // メールリンク経由の認証セッションがあるか確認
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+
+        if (!session) {
+          throw new Error(
+            "認証セッションが確認できませんでした。メール内のリンクをもう一度クリックして開いてください。",
+          );
+        }
+
+        // ④〜⑤ 本登録：仮パスワードを本パスワードに上書きし、役割（role）を保存する
+        const { data: updatedData, error: updateError } =
+          await supabase.auth.updateUser({
+            password,
             data: {
               role,
             },
-          },
-        });
+          });
 
-        if (signUpError) throw signUpError;
+        if (updateError) throw updateError;
 
-        // 自動ログインさせず、⑤のログイン画面へ切り替え
+        // profilesテーブルがある場合は役割も同期しておく
+        if (updatedData.user) {
+          await supabase.from("profiles").upsert({
+            id: updatedData.user.id,
+            role,
+          });
+        }
+
+        // 自動ログインさせず、サインアウトしてログイン画面へ切り替え
         await supabase.auth.signOut();
         setPassword("");
-        setMode("login");
+        setOverrideMode("login");
         window.history.replaceState(null, "", "/login");
         setMessage({
           text: "本登録が完了しました。登録したメールアドレスとパスワードでログインしてください。",
@@ -169,6 +142,16 @@ export default function LoginPage() {
     }
   };
 
+  // 本登録モードの初期案内メッセージ
+  const displayMessage =
+    message ??
+    (mode === "complete"
+      ? {
+          text: "役割（生徒／SA）・メールアドレス・パスワードを入力して本登録を完了してください。",
+          type: "success" as const,
+        }
+      : null);
+
   const titleText =
     mode === "preregister"
       ? "仮登録"
@@ -203,15 +186,15 @@ export default function LoginPage() {
           </p>
         </div>
 
-        {message && (
+        {displayMessage && (
           <div
             className={`p-3 rounded-lg text-sm ${
-              message.type === "error"
+              displayMessage.type === "error"
                 ? "bg-red-50 text-red-600 border border-red-200"
                 : "bg-green-50 text-green-600 border border-green-200"
             }`}
           >
-            {message.text}
+            {displayMessage.text}
           </div>
         )}
 
@@ -259,9 +242,10 @@ export default function LoginPage() {
                 type="email"
                 required
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                onChange={(e) => setEmailInput(e.target.value)}
+                readOnly={mode === "complete" && Boolean(email)}
                 placeholder="example@mail.com"
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 read-only:bg-gray-100 read-only:text-gray-500"
               />
             </div>
 
@@ -301,7 +285,7 @@ export default function LoginPage() {
             <button
               type="button"
               onClick={() => {
-                setMode("preregister");
+                setOverrideMode("preregister");
                 setPassword("");
                 setMessage(null);
               }}
@@ -313,7 +297,7 @@ export default function LoginPage() {
             <button
               type="button"
               onClick={() => {
-                setMode("login");
+                setOverrideMode("login");
                 setPassword("");
                 setMessage(null);
                 window.history.replaceState(null, "", "/login");
@@ -326,5 +310,19 @@ export default function LoginPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen flex items-center justify-center bg-gray-50 text-gray-500">
+          読み込み中...
+        </div>
+      }
+    >
+      <LoginContent />
+    </Suspense>
   );
 }

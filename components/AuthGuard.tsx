@@ -4,7 +4,8 @@ import { useEffect, useState } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 
-const PUBLIC_PATHS = ["/login"];
+// 例：本登録画面のパスが /complete の場合
+const PUBLIC_PATHS = ["/login", "/complete"];
 
 export default function AuthGuard({ children }: { children: React.ReactNode }) {
   const router = useRouter();
