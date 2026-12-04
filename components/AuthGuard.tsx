@@ -4,47 +4,62 @@ import { useEffect, useState } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 
-const PUBLIC_PATHS = ["/login"];
+// 例：本登録画面のパスが /complete の場合
+const PUBLIC_PATHS = ["/login", "/complete"];
 
 export default function AuthGuard({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
-  const [isChecking, setIsChecking] = useState(true);
+  const [authorized, setAuthorized] = useState(false);
 
   useEffect(() => {
-    const checkAuth = async () => {
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
+    let isMounted = true;
+    const isPublicPath = PUBLIC_PATHS.includes(pathname);
 
-      const isPublicPath = PUBLIC_PATHS.includes(pathname);
+    const handleSession = (hasSession: boolean) => {
+      if (!isMounted) return;
 
-      if (!session && !isPublicPath) {
-        // 未ログインで保護ページにアクセス → ログイン画面へ
+      if (!hasSession && !isPublicPath) {
+        setAuthorized(false);
         router.replace("/login");
-      } else if (session && isPublicPath) {
-        // ログイン済みで /login にアクセス → 質問一覧へ
+      } else if (hasSession && isPublicPath) {
+        setAuthorized(false);
         router.replace("/questions");
       } else {
-        setIsChecking(false);
+        setAuthorized(true);
       }
     };
 
-    checkAuth();
+    // 初回セッション確認（エラー時も固まらないよう catch を追加）
+    supabase.auth
+      .getSession()
+      .then(({ data: { session } }) => {
+        handleSession(!!session);
+      })
+      .catch((err) => {
+        console.error("認証チェックエラー:", err);
+        handleSession(false);
+      });
 
+    // 認証状態の変化（INITIAL_SESSION / ログイン / ログアウト）を監視
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_event, session) => {
-      const isPublicPath = PUBLIC_PATHS.includes(pathname);
-      if (!session && !isPublicPath) {
-        router.replace("/login");
-      }
+      handleSession(!!session);
     });
 
-    return () => subscription.unsubscribe();
+    return () => {
+      isMounted = false;
+      subscription.unsubscribe();
+    };
   }, [pathname, router]);
 
-  if (isChecking && !PUBLIC_PATHS.includes(pathname)) {
+  // ログイン画面は認証チェック完了を待たずに即座に表示する
+  if (PUBLIC_PATHS.includes(pathname)) {
+    return <>{children}</>;
+  }
+
+  if (!authorized) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gray-50 text-gray-500">
         読み込み中...
