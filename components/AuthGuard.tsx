@@ -1,16 +1,19 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useRouter, usePathname } from "next/navigation";
+import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 
-// 例：本登録画面のパスが /complete の場合
-const PUBLIC_PATHS = ["/login", "/complete"];
+const PUBLIC_PATHS = ["/login"];
 
 export default function AuthGuard({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
+  const searchParams = useSearchParams();
   const [authorized, setAuthorized] = useState(false);
+
+  const isCompleteMode =
+    pathname === "/login" && searchParams.get("mode") === "complete";
 
   useEffect(() => {
     let isMounted = true;
@@ -22,7 +25,7 @@ export default function AuthGuard({ children }: { children: React.ReactNode }) {
       if (!hasSession && !isPublicPath) {
         setAuthorized(false);
         router.replace("/login");
-      } else if (hasSession && isPublicPath) {
+      } else if (hasSession && isPublicPath && !isCompleteMode) {
         setAuthorized(false);
         router.replace("/questions");
       } else {
@@ -52,7 +55,7 @@ export default function AuthGuard({ children }: { children: React.ReactNode }) {
       isMounted = false;
       subscription.unsubscribe();
     };
-  }, [pathname, router]);
+  }, [pathname, router, isCompleteMode]);
 
   // ログイン画面は認証チェック完了を待たずに即座に表示する
   if (PUBLIC_PATHS.includes(pathname)) {
