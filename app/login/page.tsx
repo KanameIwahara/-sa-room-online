@@ -97,10 +97,12 @@ function LoginContent() {
 
         // profilesテーブルがある場合は役割も同期しておく
         if (updatedData.user) {
-          const { error: profileError } = await supabase.from("profiles").upsert({
-            id: updatedData.user.id,
-            role,
-          });
+          const { error: profileError } = await supabase
+            .from("profiles")
+            .upsert({
+              id: updatedData.user.id,
+              role,
+            });
 
           if (profileError) {
             throw new Error(
