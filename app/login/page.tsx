@@ -97,10 +97,16 @@ function LoginContent() {
 
         // profilesテーブルがある場合は役割も同期しておく
         if (updatedData.user) {
-          await supabase.from("profiles").upsert({
+          const { error: profileError } = await supabase.from("profiles").upsert({
             id: updatedData.user.id,
             role,
           });
+
+          if (profileError) {
+            throw new Error(
+              `プロフィール情報の保存に失敗しました: ${profileError.message}`,
+            );
+          }
         }
 
         // 自動ログインさせず、サインアウトしてログイン画面へ切り替え
