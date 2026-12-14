@@ -3,58 +3,61 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter, usePathname } from "next/navigation";
+import type { User } from "@supabase/supabase-js";
 import { supabase } from "@/lib/supabase";
+import { type Role, fetchUserRole } from "@/lib/auth";
+
+// オンライン中のユーザー一覧から、SA の人数を数える
+// （presenceState は「ユーザーごとの接続情報の配列」をまとめたオブジェクト）
+function countOnlineSas(
+  presenceState: Record<string, Array<{ role?: string }>>,
+) {
+  return Object.values(presenceState).filter((presences) =>
+    presences.some((presence) => presence.role === "sa"),
+  ).length;
+}
 
 export default function Header() {
   const router = useRouter();
   const pathname = usePathname();
+
+  // ----- ヘッダーに表示する情報 -----
   const [userId, setUserId] = useState<string | null>(null);
   const [userEmail, setUserEmail] = useState<string | null>(null);
-  const [userRole, setUserRole] = useState<string | null>(null);
-  const [onlineSaCount, setOnlineSaCount] = useState<number>(0);
+  const [userRole, setUserRole] = useState<Role | null>(null);
+  const [onlineSaCount, setOnlineSaCount] = useState(0);
   const [loading, setLoading] = useState(true);
 
-  // 1. ログインユーザー情報とロール（生徒 / SA）の取得
+  // ログイン中のユーザー情報を画面の状態に反映する（null ならログアウト状態にする）
+  const showUser = async (user: User | null) => {
+    if (!user) {
+      setUserId(null);
+      setUserEmail(null);
+      setUserRole(null);
+      return;
+    }
+
+    setUserId(user.id);
+    setUserEmail(user.email ?? null);
+    setUserRole(await fetchUserRole(user.id));
+  };
+
+  // 1. ログイン中のユーザーと役割（生徒 / SA）を取得する
   useEffect(() => {
-    const fetchUserAndRole = async () => {
+    // 最初に一度だけ、今のユーザーを取得する
+    const loadCurrentUser = async () => {
       const {
         data: { user },
       } = await supabase.auth.getUser();
-      if (user) {
-        setUserId(user.id);
-        setUserEmail(user.email ?? null);
-        const { data } = await supabase
-          .from("profiles")
-          .select("role")
-          .eq("id", user.id)
-          .single();
-        setUserRole(data?.role ?? "student");
-      } else {
-        setUserId(null);
-        setUserEmail(null);
-        setUserRole(null);
-      }
+      await showUser(user);
       setLoading(false);
     };
+    loadCurrentUser();
 
-    fetchUserAndRole();
-
+    // ログイン・ログアウトしたら表示を更新する
     const { data: authListener } = supabase.auth.onAuthStateChange(
-      async (event, session) => {
-        if (session?.user) {
-          setUserId(session.user.id);
-          setUserEmail(session.user.email ?? null);
-          const { data } = await supabase
-            .from("profiles")
-            .select("role")
-            .eq("id", session.user.id)
-            .single();
-          setUserRole(data?.role ?? "student");
-        } else {
-          setUserId(null);
-          setUserEmail(null);
-          setUserRole(null);
-        }
+      (_event, session) => {
+        showUser(session?.user ?? null);
       },
     );
 
@@ -63,28 +66,28 @@ export default function Header() {
     };
   }, [pathname]);
 
-  // 2. SAのオンライン人数をリアルタイム監視＆自分がSAならオンライン登録
+  // 2. オンライン中の SA の人数をリアルタイムで数える
+  //    自分が SA なら、自分も「オンライン中」として登録する
   useEffect(() => {
     const channel = supabase.channel("online-sas", {
       config: {
         presence: {
+          // 接続ごとの名前。未ログインなら適当な名前にする
           key: userId ?? `guest-${Math.random()}`,
         },
       },
     });
 
     channel
+      // 誰かが入ったり出たりするたびに人数を数え直す
       .on("presence", { event: "sync" }, () => {
-        const state = channel.presenceState();
-        let count = 0;
-        Object.values(state).forEach((presences) => {
-          const isSa = (presences as Array<{ role?: string }>).some(
-            (p) => p.role === "sa",
-          );
-          if (isSa) count++;
-        });
-        setOnlineSaCount(count);
+        setOnlineSaCount(
+          countOnlineSas(
+            channel.presenceState() as Record<string, Array<{ role?: string }>>,
+          ),
+        );
       })
+      // 接続できたら、自分が SA のときだけ「オンライン中」と知らせる
       .subscribe(async (status) => {
         if (status === "SUBSCRIBED" && userRole === "sa" && userId) {
           await channel.track({
@@ -94,6 +97,7 @@ export default function Header() {
         }
       });
 
+    // ユーザーが変わったり画面を離れたりしたら接続を切る
     return () => {
       supabase.removeChannel(channel);
     };
@@ -101,9 +105,7 @@ export default function Header() {
 
   const handleLogout = async () => {
     await supabase.auth.signOut();
-    setUserId(null);
-    setUserEmail(null);
-    setUserRole(null);
+    await showUser(null);
     router.push("/login");
     router.refresh();
   };
